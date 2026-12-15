@@ -38,3 +38,25 @@ H3: for the cycle-28 step of the v2 chain (Venus), restore the notebook from cyc
 ## What would count as a negative result
 
 H1 fails if backlog + stimuli is not visibly better than both reflect and stimuli-only. H2 fails if reflect produces connections at a similar rate. Either outcome gets reported.
+
+## Amendment 1 (15 Dec 2026, 16:35, during the main runs, before any problem-finding run)
+
+**Why.** In the pilot, the backlog agent's final problems were all versions of the 12 problems it wrote at the start. The articles gave it new hypotheses and experiments for those problems, but it never asked a new question. Experiment 1 therefore tests opportunistic assimilation for *problem solving*: new angles on open problems. The project also cares about *problem finding*, so it gets its own experiment. Experiment 1 is unchanged.
+
+**New rating column (both experiments).** Each final problem is also rated as: known problem / new angle on a known problem / new problem. This was added after the design was fixed and is reported as such.
+
+**Experiment 2: problem finding.** Same model, domain, 50 cycles and stimulus blocks as experiment 1. Two conditions, three runs each:
+
+- **find + stimuli**: notebook + one article per cycle
+- **find + reflect**: notebook, no articles
+
+Differences from experiment 1:
+- Every cycle the agent may also write one *new question* not already in its notebook. These wait as candidates.
+- Every 10 cycles a consolidation step lets the agent turn candidates or hunches into new problems, or replace or merge problems, keeping at most 12. Every new problem records its origin (the cycles and articles it came from).
+- The starting notebook has 8 of the original 12 problems (chosen at random with a fixed seed: `initial_notebook_nca_8.json`), so there are free slots. The 4 left out (regeneration basins, open-endedness, limits of local computation, control interfaces) act as a check: if they come back as "new", the agent is rediscovering known themes.
+
+**Hypothesis H4.** find + stimuli produces more new problems than find + reflect, and its new problems are rated as more novel. Each new problem's origin should trace back to specific articles, and replay (as in H3) can test the strongest ones.
+
+**Measures.** New problems per run (added at consolidations, with origin), candidate questions per run, how many of the 4 left-out problems reappear, and blind ratings (including the new column) of the final problems.
+
+**Negative result.** H4 fails if reflection produces as many new problems, and as novel, as articles do.
