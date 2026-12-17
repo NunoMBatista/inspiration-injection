@@ -21,7 +21,7 @@ All four use Claude Opus 5.5, effort high, 50 cycles, domain "neural cellular au
 | no backlog | **plain**: propose one problem per cycle | **stimuli-only**: read an article, propose one problem |
 | backlog | **reflect**: think about the notebook, graded 0-3 | **backlog + stimuli**: read an article, graded 0-3 |
 
-Every backlog run starts from the same initial notebook (`initial_notebook_nca.json`). Three runs per condition. Stimuli come from one fixed file of 200 vital articles: run 1 reads articles 1-50, run 2 reads 51-100, run 3 reads 101-150. Stimuli-only runs read the same blocks as backlog + stimuli runs.
+Every backlog run starts from the same initial notebook (`data/initial_notebook_nca.json`). Three runs per condition. Stimuli come from one fixed file of 200 vital articles: run 1 reads articles 1-50, run 2 reads 51-100, run 3 reads 101-150. Stimuli-only runs read the same blocks as backlog + stimuli runs.
 
 ## Measures
 
@@ -53,10 +53,18 @@ H1 fails if backlog + stimuli is not visibly better than both reflect and stimul
 Differences from experiment 1:
 - Every cycle the agent may also write one *new question* not already in its notebook. These wait as candidates.
 - Every 10 cycles a consolidation step lets the agent turn candidates or hunches into new problems, or replace or merge problems, keeping at most 12. Every new problem records its origin (the cycles and articles it came from).
-- The starting notebook has 8 of the original 12 problems (chosen at random with a fixed seed: `initial_notebook_nca_8.json`), so there are free slots. The 4 left out (regeneration basins, open-endedness, limits of local computation, control interfaces) act as a check: if they come back as "new", the agent is rediscovering known themes.
+- The starting notebook has 8 of the original 12 problems (chosen at random with a fixed seed: `data/initial_notebook_nca_8.json`), so there are free slots. The 4 left out (regeneration basins, open-endedness, limits of local computation, control interfaces) act as a check: if they come back as "new", the agent is rediscovering known themes.
 
 **Hypothesis H4.** find + stimuli produces more new problems than find + reflect, and its new problems are rated as more novel. Each new problem's origin should trace back to specific articles, and replay (as in H3) can test the strongest ones.
 
 **Measures.** New problems per run (added at consolidations, with origin), candidate questions per run, how many of the 4 left-out problems reappear, and blind ratings (including the new column) of the final problems.
 
 **Negative result.** H4 fails if reflection produces as many new problems, and as novel, as articles do.
+
+## Amendment 2 (15 Dec 2026, ~16:45 UTC): implementation fix, no design change
+
+reflect_r3 crashed at cycle 15: a level-3 rewrite returns the whole notebook, and reflection notebooks had grown past the 16,000-token output limit, so the JSON came back truncated. We raised the output limit to 64,000 tokens and resumed the run from its cycle-14 notebook (`--first-cycle 15`). Without stimuli, the resumed run sees exactly what an uninterrupted run would. Its `usage.json` counts only the resumed part. Experiment 2 had not started yet and runs with the new limit. If reflect_r1 or reflect_r2 crash the same way, they are resumed the same way.
+
+## Amendment 3 (15 Dec 2026, evening): interrupted problem-finding runs, no design change
+
+The API credit ran out during experiment 2. All three find+stimuli runs finished. find+reflect r1 and r3 stopped at cycles 39 and 21 when requests were refused. r2 crashed at cycle 10, when a consolidation reply came back cut off at about 8,000 tokens, well under the output limit (likely long thinking; not confirmed). `ask` now retries once when a reply can't be parsed. The three runs resume from their last saved notebooks once the credit refills (`scripts/run_find_resume.sh`), the same way as in Amendment 2. Costs for the interrupted parts were not logged.

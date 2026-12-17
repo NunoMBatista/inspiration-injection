@@ -15,10 +15,11 @@ from pathlib import Path
 
 import anthropic
 import requests
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 MODEL = "claude-opus-5-5"
 client = anthropic.Anthropic()
+usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0}  # summed over a run, saved as usage.json
 
 
 # ---------- Output schemas (the model must answer in these shapes) ----------
@@ -40,6 +41,22 @@ class Collision(BaseModel):
     level: int        # 0 = nothing, 1 = faint hunch, 2 = concrete partial idea, 3 = changes how I see the problem
     problem_id: str   # which problem it touches, "" for level 0
     note: str         # the hunch or idea, "" for level 0
+
+
+# Problem-finding mode (--find-problems): the same notebook, plus new questions and where each problem came from.
+# Separate classes so experiment 1 keeps exactly the schemas it started with.
+
+class FindProblem(Problem):
+    origin: str = ""  # "initial", or the cycles and articles a new problem grew out of
+
+
+class FindNotebook(BaseModel):
+    problems: list[FindProblem]
+    candidates: list[str] = []  # new questions noted during cycles, waiting for the next consolidation
+
+
+class FindCollision(Collision):
+    new_question: str  # a research question not yet in the notebook, "" if none
 
 
 class Idea(BaseModel):
@@ -85,6 +102,20 @@ LEVELS = (
 STIMULUS_RULES = "You just came across the text above. " + LEVELS
 REFLECT_RULES = "Think about your notebook for a while, with no new input. " + LEVELS
 
+QUESTION_RULES = (
+    "\n\nSeparately: asking good new questions matters as much as advancing the ones you have. "
+    "If this raises a research question that is not already in your notebook, write it as new_question "
+    "(one clear question, with a line on why it is interesting). Otherwise leave new_question empty."
+)
+
+CONSOLIDATE_RULES = (
+    "Time to consolidate. Look at your candidate questions and hunches. You may turn candidates or hunches into "
+    "new problems, replace problems that now seem less interesting, or merge problems, keeping at most 12. "
+    "For every new or rewritten problem, set origin to the cycles and sources it grew out of. Keep origin as it is "
+    "for problems you leave alone. Remove candidates you used or rejected, and keep the ones still worth waiting on. "
+    "Change only what you have a real reason to change, and return the full notebook."
+)
+
 REWRITE_RULES = (
     "You decided this changes how you see problem {pid}:\n{note}\n\n"
     "Return the updated notebook. Rewrite that problem (or split, merge or replace problems if that is really "
@@ -94,9 +125,27 @@ REWRITE_RULES = (
 
 def ask(domain, prompt, schema):
     """One structured call. Returns the parsed object, or None if the model declined."""
-    response = client.beta.messages.parse(
+    try:
+        response = call(domain, prompt, schema)
+    except ValidationError:
+        # A reply cut off mid-JSON (seen once, probably long thinking) cannot be parsed: try once more
+        print("  reply cut off, retrying")
+        response = call(domain, prompt, schema)
+    usage["calls"] += 1
+    usage["input_tokens"] += response.usage.input_tokens
+    usage["output_tokens"] += response.usage.output_tokens
+    if response.stop_reason == "refusal":
+        return None
+    return response.parsed_output
+
+
+def call(domain, prompt, schema):
+    return client.beta.messages.parse(
         model=MODEL,
-        max_tokens=16000,
+        # Rewrites return the whole notebook, which can pass 25k tokens after many hunches.
+        # An explicit timeout lets the SDK accept this limit without streaming.
+        max_tokens=64000,
+        timeout=1800,
         system=system_prompt(domain),
         messages=[{"role": "user", "content": prompt}],
         output_format=schema,
@@ -105,9 +154,6 @@ def ask(domain, prompt, schema):
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
     )
-    if response.stop_reason == "refusal":
-        return None
-    return response.parsed_output
 
 
 # ---------- Subcommand: fetch-stimuli ----------
@@ -184,36 +230,62 @@ def run(args):
     json.dump(config, open(out / "config.json", "w"), indent=2)
     log = open(out / "log.jsonl", "a")
 
+    # Problem-finding mode swaps in schemas that also carry new questions and where problems came from
+    NB = FindNotebook if args.find_problems else Notebook
+    CollisionSchema = FindCollision if args.find_problems else Collision
+    question_rules = QUESTION_RULES if args.find_problems else ""
+
     if args.backlog:
         # Start from a saved notebook (for counterfactual replay) or write a fresh one
         if args.start_notebook:
-            notebook = Notebook.model_validate_json(open(args.start_notebook).read())
+            notebook = NB.model_validate_json(open(args.start_notebook).read())
         else:
-            notebook = ask(args.domain, BACKLOG_RULES + "\n\nWrite your initial notebook of 12 open problems.", Notebook)
-        (out / "notebook_000.json").write_text(notebook.model_dump_json(indent=2))
+            notebook = ask(args.domain, BACKLOG_RULES + "\n\nWrite your initial notebook of 12 open problems.", NB)
+        if args.find_problems:
+            for p in notebook.problems:
+                p.origin = p.origin or "initial"
+        if args.first_cycle == 1:  # a resumed run keeps its original notebook_000
+            (out / "notebook_000.json").write_text(notebook.model_dump_json(indent=2))
     else:
         ideas = []  # stateless conditions just accumulate independent ideas
 
-    for cycle in range(1, args.cycles + 1):
+    for cycle in range(args.first_cycle, args.cycles + 1):
         stimulus = stimuli[cycle - 1] if stimuli else None
         stimulus_text = f"You just came across this:\n\n# {stimulus['title']}\n{stimulus['text']}\n\n" if stimulus else ""
 
         if args.backlog:
             rules = STIMULUS_RULES if stimulus else REFLECT_RULES
             prompt = (f"{BACKLOG_RULES}\n\nYour notebook:\n{notebook.model_dump_json(indent=2)}\n\n"
-                      f"{stimulus_text}{rules}")
-            result = ask(args.domain, prompt, Collision)
+                      f"{stimulus_text}{rules}{question_rules}")
+            result = ask(args.domain, prompt, CollisionSchema)
             problems = {p.id: p for p in notebook.problems}
+            source = stimulus["title"] if stimulus else "reflection"
 
             if result and result.level in (1, 2) and result.problem_id in problems:
                 # Small notes are filed by code: cheap, and the rest of the notebook stays untouched
-                source = stimulus["title"] if stimulus else "reflection"
                 problems[result.problem_id].hunches.append(f"[cycle {cycle}, {source}, level {result.level}] {result.note}")
             elif result and result.level == 3:
                 # Only a level-3 insight rewrites the notebook (a second call)
-                rewrite = ask(args.domain, prompt + "\n\n" + REWRITE_RULES.format(pid=result.problem_id, note=result.note), Notebook)
+                rewrite = ask(args.domain, prompt + "\n\n" + REWRITE_RULES.format(pid=result.problem_id, note=result.note), NB)
                 if rewrite is not None:
-                    notebook = Notebook(problems=rewrite.problems[:12])
+                    notebook = rewrite
+                    notebook.problems = notebook.problems[:12]
+
+            if args.find_problems:
+                # New questions wait as candidates; every 10 cycles the agent decides which become problems
+                if result and result.new_question:
+                    notebook.candidates.append(f"[cycle {cycle}, {source}] {result.new_question}")
+                if cycle % 10 == 0:
+                    before = {p.id for p in notebook.problems}
+                    merged = ask(args.domain, f"{BACKLOG_RULES}\n\nYour notebook:\n{notebook.model_dump_json(indent=2)}\n\n"
+                                              f"{CONSOLIDATE_RULES}", FindNotebook)
+                    if merged is not None:
+                        notebook = merged
+                        notebook.problems = notebook.problems[:12]
+                        after = {p.id for p in notebook.problems}
+                        with open(out / "consolidations.jsonl", "a") as f:
+                            f.write(json.dumps({"cycle": cycle, "added": sorted(after - before),
+                                                "removed": sorted(before - after)}) + "\n")
 
             (out / f"notebook_{cycle:03d}.json").write_text(notebook.model_dump_json(indent=2))
             entry = {"cycle": cycle, "stimulus": stimulus, "result": result.model_dump() if result else "refused"}
@@ -235,7 +307,9 @@ def run(args):
     final = ask(args.domain, f"Here is everything you have:\n{pool}\n\nSelect the 5 most interesting and important "
                              "research problems. Restate each clearly and on its own.", Final)
     (out / "final.json").write_text(final.model_dump_json(indent=2))
-    print(f"Done. Final problems in {out / 'final.json'}")
+    usage["cost_usd"] = round(usage["input_tokens"] * 4e-6 + usage["output_tokens"] * 20e-6, 2)  # Opus 5.5: $4 / $20 per million
+    json.dump(usage, open(out / "usage.json", "w"), indent=2)
+    print(f"Done. Final problems in {out / 'final.json'}, cost about ${usage['cost_usd']}")
 
 
 # ---------- Subcommand: export ----------
@@ -250,9 +324,10 @@ def export(args):
     # Rating sheet hides which run each problem came from; the key file maps it back
     with open(args.sheet, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["item", "question", "why_it_matters", "novelty_1to5", "significance_1to5", "feasibility_1to5"])
+        w.writerow(["item", "question", "why_it_matters", "novelty_1to5", "significance_1to5", "feasibility_1to5",
+                    "kind (known / new angle / new problem)"])
         for i, r in enumerate(rows, 1):
-            w.writerow([i, r["question"], r["why_it_matters"], "", "", ""])
+            w.writerow([i, r["question"], r["why_it_matters"], "", "", "", ""])
     with open(args.key, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["item", "run"])
@@ -280,6 +355,10 @@ p.add_argument("--backlog", action="store_true", help="keep a persistent noteboo
 p.add_argument("--stimuli", help="stimuli.jsonl; omit for the no-stimulus conditions")
 p.add_argument("--stimulus-offset", type=int, default=0, help="skip the first k stimuli (for replay)")
 p.add_argument("--start-notebook", help="notebook_XXX.json to start from (for counterfactual replay)")
+p.add_argument("--first-cycle", type=int, default=1,
+               help="resume a crashed run: start here, with --start-notebook set to the previous cycle's notebook")
+p.add_argument("--find-problems", action="store_true",
+               help="backlog runs also note new questions, and consolidate them into the notebook every 10 cycles")
 p.add_argument("--out", required=True, help="output folder for this run")
 p.set_defaults(func=run)
 

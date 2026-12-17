@@ -33,7 +33,7 @@ The second version used Wikipedia's core concept articles and a graded answer: n
 
 To check that Venus actually caused its step, I restored the notebook from just before it and ran three more cycles, eight times. With the original articles, the build-up-and-collapse idea came back 3 out of 3 times. With five different sets of articles in place of Venus and the two after it, it came back 0 out of 5 times. The other articles produced their own, different hunches. So in this one chain, the idea depends on the specific article.
 
-That's still one chain in one run. The full design, fixed before the main runs, is in [DESIGN.md](DESIGN.md): all four combinations of notebook on/off and articles on/off, three runs each, a thinking-time control (notebook, no articles), and blind ratings.
+That's still one chain in one run. The full design, fixed before the main runs, is in [DESIGN.md](DESIGN.md): all four combinations of notebook on/off and articles on/off, three runs each, a thinking-time control (notebook, no articles), and blind ratings. A second experiment tests problem finding: the model starts with 8 problems and may add its own. The runs are mostly done; results come after the blind ratings.
 
 ## References
 
@@ -44,13 +44,24 @@ That's still one chain in one run. The full design, fixed before the main runs, 
 - Seifert, C. M., Meyer, D. E., Davidson, N., Patalano, A. L., & Yaniv, I. (1995). Demystification of cognitive insight: Opportunistic assimilation and the prepared-mind perspective. In R. J. Sternberg & J. E. Davidson (Eds.), *The Nature of Insight*. MIT Press.
 - Stanley, K. O., & Lehman, J. (2015). *Why Greatness Cannot Be Planned: The Myth of the Objective*. Springer.
 
+## Files
+
+| | |
+|---|---|
+| `pilot.py` | the whole experiment: fetch articles, run one condition, export a blind rating sheet |
+| `analyze.py` | connection levels per run, replay outcomes, cost |
+| `DESIGN.md` | hypotheses, conditions and measures, fixed before the main runs, plus dated amendments |
+| `data/` | the two starting notebooks and the exact article sets every run used |
+| `scripts/` | the shell scripts that ran the pilot, the main runs, the replays and the problem-finding runs |
+
+The articles in `data/` are Wikipedia extracts (CC BY-SA 4.0). Run outputs stay out of the repo until the blind ratings are done.
+
 ## Running it
 
 ```bash
 uv venv .venv && uv pip install -p .venv -r requirements.txt
 ant auth login                      # or set ANTHROPIC_API_KEY
-.venv/bin/python pilot.py fetch-stimuli --source vital --n 200 --out stimuli_vital.jsonl
-bash run_nca_pilot.sh
+bash scripts/run_pilot.sh
 ```
 
-`pilot.py` is the whole thing. `run` takes `--backlog` and `--stimuli` to switch the two ingredients on and off, `--start-notebook` and `--stimulus-offset` to replay from any saved point, and `export` makes a shuffled rating sheet with the answer key in a separate file.
+`run` takes `--backlog` and `--stimuli` to switch the two ingredients on and off, `--start-notebook` and `--stimulus-offset` to replay from any saved point, and `--find-problems` to let the model add new problems of its own. `fetch-stimuli` downloads a fresh article set if you want different articles.
